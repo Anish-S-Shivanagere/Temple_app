@@ -1,4 +1,4 @@
-# Saanidhya Temple Events
+# Temple Events
 
 A portrait-first temple events app. Guests can RSVP in a phone browser, and admins can use a shared six-digit PIN to post events and see attendee names. Convex stores events, responses, and short-lived admin sessions.
 
