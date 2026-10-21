@@ -1,4 +1,4 @@
-const CACHE_NAME = 'saanidhya-app-shell-v1'
+const CACHE_NAME = 'vasavi-temple-sira-shell-v3'
 const APP_SHELL = [
   '/',
   '/manifest.json',

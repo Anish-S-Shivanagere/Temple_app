@@ -66,7 +66,7 @@ function InstallAppButton() {
         <Icon name="download" size={16} /> {installPrompt ? 'Install app' : 'Add to Home Screen'}
       </button>
       {showInstructions && <div className="install-app-help" role="status">
-        <strong>Install Saanidhya</strong>
+        <strong>Install Vasavi temple sira</strong>
         <span>On iPhone or iPad, tap Share, then “Add to Home Screen”. On Android or desktop, open your browser menu and choose “Install app” or “Add to Home Screen”.</span>
       </div>}
     </div>
