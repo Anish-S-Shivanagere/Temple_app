@@ -51,21 +51,29 @@ export const list = query({
   args: { attendeeId: v.string() },
   handler: async (ctx, { attendeeId }) => {
     const identity = await ctx.auth.getUserIdentity()
+    const currentUser = await ctx.db.query('users')
+      .withIndex('by_attendee_id', (q) => q.eq('attendeeId', attendeeId))
+      .unique()
+    const currentName = currentUser ? normalizeName(currentUser.normalizedName ?? currentUser.name) : null
     const events = await ctx.db.query('events').withIndex('by_start_time').order('asc').take(100)
 
     return await Promise.all(events.map(async (event) => {
       const responses = await ctx.db.query('responses')
         .withIndex('by_event', (q) => q.eq('eventId', event._id))
         .collect()
-      const current = responses.find((response) => response.attendeeId === attendeeId)
-        ?? (identity ? responses.find((response) => response.userId === identity.subject) : undefined)
+      const deduplicatedResponses = latestResponsesByName(responses)
+      const current = deduplicatedResponses.find((response) => response.attendeeId === attendeeId)
+        ?? (currentName
+          ? deduplicatedResponses.find((response) => response.name && normalizeName(response.name) === currentName)
+          : undefined)
+        ?? (identity ? deduplicatedResponses.find((response) => response.userId === identity.subject) : undefined)
 
       return {
         _id: event._id,
         title: event.title,
         startsAt: event.startsAt,
         details: event.details,
-        attendingCount: responses.reduce((count, response) => (
+        attendingCount: deduplicatedResponses.reduce((count, response) => (
           response.response === 'yes' ? count + (response.partySize ?? 1) : count
         ), 0),
         myPartySize: current?.response === 'yes' ? current.partySize ?? 1 : null,
@@ -85,7 +93,7 @@ export const adminList = query({
       const responses = await ctx.db.query('responses')
         .withIndex('by_event', (q) => q.eq('eventId', event._id))
         .collect()
-      const attendees = responses
+      const attendees = latestResponsesByName(responses)
         .filter((response) => response.response === 'yes')
         .map((response) => ({ name: response.name ?? 'Guest', partySize: response.partySize ?? 1 }))
 
@@ -106,6 +114,7 @@ export const registerGuest = mutation({
   handler: async (ctx, { attendeeId: rawAttendeeId, name: rawName }) => {
     const attendeeId = rawAttendeeId.trim()
     const name = rawName.trim()
+    const normalizedName = normalizeName(name)
     if (!attendeeId || attendeeId.length > 100) throw new Error('The attendee session is invalid.')
     if (!name || name.length > 50) throw new Error('Enter your name to continue.')
 
@@ -114,17 +123,25 @@ export const registerGuest = mutation({
       .unique()
     const now = Date.now()
     if (existing) {
-      await ctx.db.patch(existing._id, { name, updatedAt: now })
-      return existing._id
+      await ctx.db.patch(existing._id, { name, normalizedName, updatedAt: now })
+      return attendeeId
     }
 
-    return await ctx.db.insert('users', {
+    const sameNameUser = await findGuestByName(ctx, name, normalizedName)
+    if (sameNameUser?.attendeeId) {
+      await ctx.db.patch(sameNameUser._id, { name, normalizedName, updatedAt: now })
+      return sameNameUser.attendeeId
+    }
+
+    await ctx.db.insert('users', {
       attendeeId,
       name,
+      normalizedName,
       role: 'guest',
       createdAt: now,
       updatedAt: now,
     })
+    return attendeeId
   },
 })
 
@@ -155,6 +172,26 @@ export const create = mutation({
   },
 })
 
+export const remove = mutation({
+  args: {
+    adminToken: v.string(),
+    eventId: v.id('events'),
+  },
+  handler: async (ctx, { adminToken, eventId }) => {
+    if (!await hasAdminSession(ctx, adminToken)) throw new Error('Your admin session expired. Enter the shared PIN again.')
+
+    const event = await ctx.db.get(eventId)
+    if (!event) throw new Error('This event is no longer available.')
+
+    const responses = await ctx.db.query('responses')
+      .withIndex('by_event', (q) => q.eq('eventId', eventId))
+      .collect()
+    await Promise.all(responses.map((response) => ctx.db.delete(response._id)))
+    await ctx.db.delete(eventId)
+    return eventId
+  },
+})
+
 export const setAttendance = mutation({
   args: {
     eventId: v.id('events'),
@@ -167,28 +204,38 @@ export const setAttendance = mutation({
     const event = await ctx.db.get(args.eventId)
     if (!event) throw new Error('This event is no longer available.')
 
-    const attendeeId = args.attendeeId.trim()
+    let attendeeId = args.attendeeId.trim()
     const name = args.name.trim()
-    const partySize = Math.floor(args.partySize)
+    const normalizedName = normalizeName(name)
+    const partySize = args.partySize
     if (!attendeeId || attendeeId.length > 100) throw new Error('The attendee session is invalid.')
     if (!name || name.length > 50) throw new Error('Enter your name to RSVP.')
-    if (args.response === 'yes' && (partySize < 1 || partySize > 5)) {
-      throw new Error('Choose between 1 and 5 people.')
+    if (args.response === 'yes' && (!Number.isSafeInteger(partySize) || partySize < 1)) {
+      throw new Error('Enter a whole number of people greater than 0.')
     }
 
-    const user = await ctx.db.query('users')
+    let user = await ctx.db.query('users')
       .withIndex('by_attendee_id', (q) => q.eq('attendeeId', attendeeId))
       .unique()
+    if (!user) user = await findGuestByName(ctx, name, normalizedName)
     const now = Date.now()
     if (user) {
-      await ctx.db.patch(user._id, { name, updatedAt: now })
+      attendeeId = user.attendeeId ?? attendeeId
+      await ctx.db.patch(user._id, { name, normalizedName, updatedAt: now })
     } else {
-      await ctx.db.insert('users', { attendeeId, name, role: 'guest', createdAt: now, updatedAt: now })
+      await ctx.db.insert('users', { attendeeId, name, normalizedName, role: 'guest', createdAt: now, updatedAt: now })
     }
 
-    const existing = await ctx.db.query('responses')
-      .withIndex('by_event_and_attendee', (q) => q.eq('eventId', args.eventId).eq('attendeeId', attendeeId))
-      .unique()
+    const eventResponses = await ctx.db.query('responses')
+      .withIndex('by_event', (q) => q.eq('eventId', args.eventId))
+      .collect()
+    const sameNameResponses = eventResponses.filter((response) => (
+      Boolean(response.name && normalizeName(response.name) === normalizedName)
+    ))
+    const existing = eventResponses.find((response) => response.attendeeId === attendeeId)
+      ?? sameNameResponses.reduce<typeof eventResponses[number] | undefined>((latest, response) => (
+        !latest || response.updatedAt >= latest.updatedAt ? response : latest
+      ), undefined)
     const values = {
       name,
       partySize: args.response === 'yes' ? partySize : 0,
@@ -197,7 +244,10 @@ export const setAttendance = mutation({
     }
 
     if (existing) {
-      await ctx.db.patch(existing._id, values)
+      await ctx.db.patch(existing._id, { ...values, attendeeId })
+      await Promise.all(sameNameResponses
+        .filter((response) => response._id !== existing._id)
+        .map((response) => ctx.db.delete(response._id)))
       return existing._id
     }
 
@@ -211,6 +261,37 @@ async function hasAdminSession(ctx: QueryCtx | MutationCtx, token: string) {
     .withIndex('by_token_hash', (q) => q.eq('tokenHash', tokenHash))
     .unique()
   return session !== null && session.expiresAt > Date.now()
+}
+
+function normalizeName(name: string) {
+  return name.normalize('NFKC').trim().replace(/\s+/g, ' ').toLowerCase()
+}
+
+async function findGuestByName(ctx: QueryCtx | MutationCtx, name: string, normalizedName: string) {
+  const [normalizedMatches, exactNameMatches] = await Promise.all([
+    ctx.db.query('users')
+      .withIndex('by_normalized_name', (q) => q.eq('normalizedName', normalizedName))
+      .collect(),
+    ctx.db.query('users')
+      .withIndex('by_name', (q) => q.eq('name', name))
+      .collect(),
+  ])
+  const candidates = new Map([...normalizedMatches, ...exactNameMatches].map((user) => [user._id, user]))
+
+  return [...candidates.values()]
+    .filter((user) => user.role === 'guest' && Boolean(user.attendeeId))
+    .sort((left, right) => left.createdAt - right.createdAt)[0] ?? null
+}
+
+function latestResponsesByName<T extends { _id: unknown; attendeeId?: string; name?: string; updatedAt: number }>(responses: T[]) {
+  const latestByName = new Map<string, T>()
+  for (const response of responses) {
+    const name = response.name?.trim()
+    const key = name ? `name:${normalizeName(name)}` : `attendee:${response.attendeeId ?? String(response._id)}`
+    const previous = latestByName.get(key)
+    if (!previous || response.updatedAt >= previous.updatedAt) latestByName.set(key, response)
+  }
+  return [...latestByName.values()]
 }
 
 async function hashToken(token: string) {

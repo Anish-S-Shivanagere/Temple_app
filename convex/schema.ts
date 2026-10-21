@@ -31,13 +31,16 @@ export default defineSchema({
     attendeeId: v.optional(v.string()),
     clerkId: v.optional(v.string()),
     name: v.string(),
+    normalizedName: v.optional(v.string()),
     email: v.optional(v.string()),
     role: v.union(v.literal('guest'), v.literal('admin')),
     createdAt: v.number(),
     updatedAt: v.number(),
   })
     .index('by_attendee_id', ['attendeeId'])
-    .index('by_clerk_id', ['clerkId']),
+    .index('by_clerk_id', ['clerkId'])
+    .index('by_name', ['name'])
+    .index('by_normalized_name', ['normalizedName']),
 
   adminSessions: defineTable({
     tokenHash: v.string(),

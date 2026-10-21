@@ -38,12 +38,20 @@ export function getGuestProfile() {
   return profile?.name.trim() ? profile : null
 }
 
-export function saveGuestName(name: string) {
-  const profile = { id: getOrCreateGuestId(), name: name.trim() }
+export function saveGuestName(name: string, attendeeId?: string) {
+  const profile = { id: attendeeId ?? getOrCreateGuestId(), name: name.trim() }
   try {
     localStorage.setItem(GUEST_PROFILE_KEY, JSON.stringify(profile))
   } catch {
     // The current session can still continue even without persistent storage.
   }
   return profile
+}
+
+export function clearGuestProfile() {
+  try {
+    localStorage.removeItem(GUEST_PROFILE_KEY)
+  } catch {
+    // The current page can still return to name entry if storage is unavailable.
+  }
 }

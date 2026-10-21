@@ -64,7 +64,7 @@ export function DemoAppProvider({ children, attendeeId }: { children: ReactNode;
     isLoading: false,
     isDemo: true,
     adminToken: null,
-    registerGuest: async () => undefined,
+    registerGuest: async (guestId) => guestId,
     setAttendance: async (eventId, attendeeId, name, partySize, response) => {
       setDemoState((previous) => ({
         ...previous,
@@ -80,6 +80,7 @@ export function DemoAppProvider({ children, attendeeId }: { children: ReactNode;
     loginAdmin: async () => { throw new Error('Connect Convex before using admin tools.') },
     logoutAdmin: async () => undefined,
     createEvent: async () => { throw new Error('Connect Convex before posting events.') },
+    deleteEvent: async () => { throw new Error('Connect Convex before deleting events.') },
     getMyPartySize: (eventId) => demoState.responses[eventId]?.[attendeeId]?.partySize ?? null,
   }), [attendeeId, demoState])
 
@@ -87,8 +88,10 @@ export function DemoAppProvider({ children, attendeeId }: { children: ReactNode;
 }
 
 export function LiveAppProvider({ children, attendeeId }: { children: ReactNode; attendeeId: string }) {
-  const posts = useQuery(api.events.list, { attendeeId })
+  const [activeAttendeeId, setActiveAttendeeId] = useState(attendeeId)
+  const posts = useQuery(api.events.list, { attendeeId: activeAttendeeId })
   const addPost = useMutation(api.events.create)
+  const removeEvent = useMutation(api.events.remove)
   const updateAttendance = useMutation(api.events.setAttendance)
   const saveGuest = useMutation(api.events.registerGuest)
   const login = useAction(api.events.loginAdmin)
@@ -117,7 +120,9 @@ export function LiveAppProvider({ children, attendeeId }: { children: ReactNode;
     isDemo: false,
     adminToken,
     registerGuest: async (guestId, name) => {
-      await saveGuest({ attendeeId: guestId, name })
+      const canonicalAttendeeId = await saveGuest({ attendeeId: guestId, name })
+      setActiveAttendeeId(canonicalAttendeeId)
+      return canonicalAttendeeId
     },
     setAttendance: async (eventId, guestId, name, partySize, response) => {
       await updateAttendance({ eventId: eventId as Id<'events'>, attendeeId: guestId, name, partySize, response })
@@ -145,8 +150,12 @@ export function LiveAppProvider({ children, attendeeId }: { children: ReactNode;
       if (!adminToken) throw new Error('Enter the shared admin PIN to continue.')
       await addPost({ ...input, adminToken })
     },
+    deleteEvent: async (eventId) => {
+      if (!adminToken) throw new Error('Enter the shared admin PIN to continue.')
+      await removeEvent({ eventId: eventId as Id<'events'>, adminToken })
+    },
     getMyPartySize: (eventId) => events.find((event) => event.id === eventId)?.myPartySize ?? null,
-  }), [addPost, adminToken, events, login, posts, revokeAdminSession, saveGuest, updateAttendance])
+  }), [addPost, adminToken, events, login, posts, removeEvent, revokeAdminSession, saveGuest, updateAttendance])
 
   return <TempleAppContext.Provider value={value}>{children}</TempleAppContext.Provider>
 }
